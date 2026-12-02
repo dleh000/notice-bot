@@ -1,0 +1,56 @@
+name: 카페 공지 → Discord
+
+on:
+  schedule:
+    # 10분마다 (GitHub cron 은 UTC 기준이며, 부하에 따라 몇 분 지연될 수 있음)
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "현재 최신 글로 기준점만 저장 (알림 없음)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: naver-cafe-notify
+  cancel-in-progress: false # 실행이 겹치지 않게
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # state 파일 커밋용
+
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: 새 공지 확인 및 전송
+        env:
+          NAVER_TARGETS: ${{ secrets.NAVER_TARGETS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          STATE_SALT: ${{ secrets.STATE_SALT }}
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          args=()
+          if [ "${INPUT_SEED:-}" = "true" ]; then args+=(--seed); fi
+          python3 scripts/check_cafe.py "${args[@]}"
+
+      - name: 상태 저장
+        # 새 공지가 있을 때만 state 파일이 바뀌므로 그때만 커밋된다.
+        # 전송 도중 실패해도 이미 보낸 글의 상태는 커밋해서 중복 발송을 줄인다.
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -z "$(git status --porcelain state/)" ]; then
+            echo "상태 변경 없음"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/
+          git commit -m "chore: 카페 공지 상태 갱신"
+          git pull --rebase
+          git push
